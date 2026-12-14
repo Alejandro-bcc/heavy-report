@@ -1,11 +1,17 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import {
   Activity,
   ArrowLeft,
+  Check,
+  ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
+  Download,
   Dumbbell,
+  FileSpreadsheet,
+  FileText,
   Flame,
   Gauge,
   Search,
@@ -22,6 +28,11 @@ import {
   getExerciseDetailHistory,
   getMainExercisesRanking,
 } from '@/services/exerciseCalendarAnalytics';
+import {
+  createExerciseExport,
+  generateExerciseMarkdown,
+  type ExerciseExportFormat,
+} from '@/services/exerciseExportService';
 import type {
   DetailedMuscle,
   ExerciseCategory,
@@ -81,6 +92,10 @@ export function MainExercisesView({
   );
   const [detailPeriod, setDetailPeriod] = useState<PeriodFilter>('all');
   const [detailMetric, setDetailMetric] = useState<DetailMetric>('primaryLoad');
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+  const feedbackTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (initialSelectedExercise) {
@@ -89,6 +104,41 @@ export function MainExercisesView({
       onClearInitialExercise?.();
     }
   }, [initialSelectedExercise, onClearInitialExercise]);
+
+  useEffect(() => {
+    setExportMenuOpen(false);
+  }, [selectedExercise, detailPeriod]);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(event.target as Node)
+      ) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setExportMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [exportMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+    };
+  }, []);
 
   const rankedExercises = useMemo(
     () => getMainExercisesRanking(workouts, period, mappingsByTitle, settings),
@@ -251,6 +301,59 @@ export function MainExercisesView({
     };
   }, [detailStats, detailMetric]);
 
+  const showExportFeedback = (label: string) => {
+    setExportFeedback(label);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setExportFeedback(null);
+      feedbackTimerRef.current = null;
+    }, 2000);
+  };
+
+  const handleExportExercise = (format: ExerciseExportFormat) => {
+    if (!selectedExercise || !detailStats || detailStats.totalSessions === 0) return;
+    const { content, fileName, mimeType } = createExerciseExport(format, {
+      detailStats,
+      period: detailPeriod,
+      mapping: mappingsByTitle.get(selectedExercise),
+      settings,
+      workouts,
+    });
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportMenuOpen(false);
+    showExportFeedback(format === 'csv' ? 'CSV exported' : 'MD exported');
+  };
+
+  const handleCopyMarkdownForAi = async () => {
+    if (!selectedExercise || !detailStats || detailStats.totalSessions === 0) return;
+    const markdown = generateExerciseMarkdown({
+      detailStats,
+      period: detailPeriod,
+      mapping: mappingsByTitle.get(selectedExercise),
+      settings,
+      workouts,
+    });
+    setExportMenuOpen(false);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(markdown);
+        showExportFeedback('Copied!');
+        return;
+      }
+    } catch {
+      // Fall through to file download if clipboard access is unavailable
+    }
+    handleExportExercise('markdown');
+  };
+
   // =================== EXERCISE DETAIL VIEW ===================
   if (selectedExercise && detailStats) {
     const cat = getCategoryStyle(detailStats.category);
@@ -276,21 +379,110 @@ export function MainExercisesView({
             Back to Main Exercises
           </button>
 
-          <div className="inline-flex rounded-xl bg-heavy-surface border border-heavy-border p-1 gap-1">
-            {PERIOD_OPTIONS.map((opt) => (
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-xl bg-heavy-surface border border-heavy-border p-1 gap-1">
+              {PERIOD_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDetailPeriod(opt.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
+                    detailPeriod === opt.id
+                      ? 'bg-heavy-blue text-white'
+                      : 'text-heavy-muted hover:text-white'
+                  }`}
+                >
+                  {opt.label.replace('Last ', '')}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative" ref={exportMenuRef}>
               <button
-                key={opt.id}
                 type="button"
-                onClick={() => setDetailPeriod(opt.id)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium transition cursor-pointer ${
-                  detailPeriod === opt.id
-                    ? 'bg-heavy-blue text-white'
-                    : 'text-heavy-muted hover:text-white'
-                }`}
+                disabled={detailStats.totalSessions === 0}
+                onClick={() => setExportMenuOpen((prev) => !prev)}
+                aria-haspopup="menu"
+                aria-expanded={exportMenuOpen}
+                title={
+                  detailStats.totalSessions === 0
+                    ? 'No data available in the selected period'
+                    : 'Export exercise data for the selected period'
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-heavy-blue hover:bg-heavy-blue/90 text-white text-xs font-medium transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                {opt.label.replace('Last ', '')}
+                {exportFeedback ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>{exportFeedback ?? 'Export Data'}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 opacity-80 transition-transform ${
+                    exportMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
               </button>
-            ))}
+
+              {exportMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Export exercise data format"
+                  className="absolute right-0 mt-1.5 w-64 rounded-xl border border-heavy-border bg-heavy-surface-elevated shadow-xl py-1.5 z-30"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExportExercise('csv')}
+                    className="w-full px-3 py-2 flex items-start gap-2.5 hover:bg-heavy-surface text-left transition cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-white">Export CSV (.csv)</p>
+                      <p className="text-[11px] text-heavy-muted">
+                        Spreadsheet with all sets &amp; session metrics
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExportExercise('markdown')}
+                    className="w-full px-3 py-2 flex items-start gap-2.5 hover:bg-heavy-surface text-left transition cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4 text-heavy-blue-bright shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-white">
+                        Export Markdown (.md)
+                      </p>
+                      <p className="text-[11px] text-heavy-muted">
+                        Structured report for AI analysis
+                      </p>
+                    </div>
+                  </button>
+
+                  <div className="my-1 border-t border-heavy-border/70" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleCopyMarkdownForAi()}
+                    className="w-full px-3 py-2 flex items-start gap-2.5 hover:bg-heavy-surface text-left transition cursor-pointer"
+                  >
+                    <Copy className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-white">
+                        Copy Markdown for AI
+                      </p>
+                      <p className="text-[11px] text-heavy-muted">
+                        Copy directly to clipboard
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
